@@ -119,7 +119,6 @@ final class FocusController {
 
 /// Starts, updates and ends the focus Live Activity from the server session.
 enum FocusActivity {
-    @MainActor
     static func sync(session: FocusSession?, skew: TimeInterval) async {
         let running = Activity<FocusActivityAttributes>.activities
         guard let session, session.status == .active else {
