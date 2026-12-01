@@ -18,7 +18,7 @@ public enum WorkRole: String, Codable, Sendable, Comparable {
     public var canWrite: Bool { self >= .member }
 }
 
-public struct WorkspaceSummary: Codable, Equatable, Identifiable, Sendable {
+public struct WorkspaceSummary: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var name: String
     public var color: String

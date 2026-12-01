@@ -271,7 +271,7 @@ final class Loader<Value: LoadableContent> {
 extension AppModel {
     /// A loader whose fetch uses the current client.
     func loader<Value: LoadableContent>(cached: Value? = nil, _ endpoint: @escaping @MainActor () -> Endpoint<Value>) -> Loader<Value> {
-        Loader(cached: cached) { [weak self] () throws(APIError) -> Value in
+        Loader(cached: cached) { [weak self] () async throws(APIError) -> Value in
             guard let client = self?.client else { throw .unauthorized }
             return try await client.send(endpoint())
         }

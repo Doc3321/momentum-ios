@@ -1,0 +1,89 @@
+# XcodeGen spec. CI generates Momentum.xcodeproj (`xcodegen generate`) on a GitHub macOS runner; no project is committed.
+name: Momentum
+options:
+  bundleIdPrefix: com.doc3321
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+packages:
+  MomentumKit:
+    path: MomentumKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+targets:
+  Momentum:
+    type: application
+    platform: iOS
+    sources:
+      - path: Momentum
+      - path: Shared
+    dependencies:
+      - package: MomentumKit
+      - target: MomentumWidgets
+        embed: true
+    info:
+      path: Momentum/Info.plist
+      properties:
+        CFBundleDisplayName: Momentum
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen:
+          UIColorName: ""
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.doc3321.momentum
+            CFBundleURLSchemes: [momentum]
+    entitlements:
+      path: Momentum/Momentum.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.doc3321.momentum]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doc3321.momentum
+        PRODUCT_NAME: Momentum
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  MomentumWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MomentumWidgets
+      - path: Shared
+      - path: Momentum/Design/Tokens.swift
+    dependencies:
+      - package: MomentumKit
+    info:
+      path: MomentumWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Momentum
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: MomentumWidgets/MomentumWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.doc3321.momentum]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doc3321.momentum.widgets
+        SKIP_INSTALL: YES
+schemes:
+  Momentum:
+    build:
+      targets:
+        Momentum: all
+    archive:
+      config: Release

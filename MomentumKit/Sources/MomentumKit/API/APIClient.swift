@@ -171,3 +171,14 @@ public enum ServerAddress {
         return components.url
     }
 }
+
+public extension APIClient {
+    /// `send` as a `Result`, for `async let` fan-out without losing the typed error.
+    func result<T>(_ endpoint: Endpoint<T>, idempotencyKey: String? = nil) async -> Result<T, APIError> {
+        do {
+            return .success(try await send(endpoint, idempotencyKey: idempotencyKey))
+        } catch {
+            return .failure(error)
+        }
+    }
+}
