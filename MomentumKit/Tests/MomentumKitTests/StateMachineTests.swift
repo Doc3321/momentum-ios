@@ -66,7 +66,7 @@ struct LoadMachineTests {
         }
     }
 
-    @Test(arguments: states)
+    @Test(arguments: LoadMachineTests.states)
     func everyEvent(state: L) {
         for event in Self.events {
             #expect(LoadMachine.transition(state, event) == Self.expected(state, event), "\(state) × \(event)")
@@ -255,7 +255,7 @@ struct EveningMachineTests {
         }
     }
 
-    @Test(arguments: contexts)
+    @Test(arguments: EveningMachineTests.contexts)
     func everyStepAndEvent(context: EveningContext) {
         for step in S.allCases {
             for event in E.allCases {
