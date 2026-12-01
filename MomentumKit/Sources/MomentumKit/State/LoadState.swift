@@ -1,10 +1,10 @@
 /// Content that can be "empty" (a first-time user, zero rows), which the
 /// screen shows as one sentence plus its one action instead of a blank list.
-public protocol LoadableContent: Equatable, Sendable {
+public protocol LoadableContent: Equatable {
     var isEmptyContent: Bool { get }
 }
 
-extension Array: LoadableContent where Element: Equatable & Sendable {
+extension Array: LoadableContent where Element: Equatable {
     public var isEmptyContent: Bool { isEmpty }
 }
 
@@ -12,7 +12,7 @@ extension Array: LoadableContent where Element: Equatable & Sendable {
 ///
 /// `loading` and `failed` keep the previous value so a refresh or an offline
 /// error never blanks content the user was reading.
-public enum LoadState<Value: LoadableContent>: Equatable, Sendable {
+public enum LoadState<Value: LoadableContent>: Equatable {
     case idle
     case loading(previous: Value?)
     case loaded(Value)
@@ -43,7 +43,7 @@ public enum LoadState<Value: LoadableContent>: Equatable, Sendable {
     public var isUnavailable: Bool { error == .notFound }
 }
 
-public enum LoadEvent<Value: LoadableContent>: Equatable, Sendable {
+public enum LoadEvent<Value: LoadableContent>: Equatable {
     case start
     case received(Value)
     case failed(APIError)
@@ -52,7 +52,7 @@ public enum LoadEvent<Value: LoadableContent>: Equatable, Sendable {
 }
 
 public enum LoadMachine {
-    public static func transition<Value>(_ from: LoadState<Value>, _ event: LoadEvent<Value>) -> Step<LoadState<Value>> {
+    public static func transition<Value: LoadableContent & Sendable>(_ from: LoadState<Value>, _ event: LoadEvent<Value>) -> Step<LoadState<Value>> {
         switch (from, event) {
         case (.idle, .start): return .move(.loading(previous: nil))
         case (.idle, .received), (.idle, .failed): return .refuse
@@ -116,3 +116,6 @@ public enum SubmitMachine {
         }
     }
 }
+
+extension LoadState: Sendable where Value: Sendable {}
+extension LoadEvent: Sendable where Value: Sendable {}

@@ -212,7 +212,7 @@ final class AppModel {
 /// A screen's data, driven through `LoadMachine`.
 @MainActor
 @Observable
-final class Loader<Value: LoadableContent> {
+final class Loader<Value: LoadableContent & Sendable> {
     private(set) var state: LoadState<Value>
     private let fetch: @MainActor () async throws(APIError) -> Value
 
@@ -270,7 +270,7 @@ final class Loader<Value: LoadableContent> {
 
 extension AppModel {
     /// A loader whose fetch uses the current client.
-    func loader<Value: LoadableContent>(cached: Value? = nil, _ endpoint: @escaping @MainActor () -> Endpoint<Value>) -> Loader<Value> {
+    func loader<Value: LoadableContent & Sendable>(cached: Value? = nil, _ endpoint: @escaping @MainActor () -> Endpoint<Value>) -> Loader<Value> {
         Loader(cached: cached) { [weak self] () async throws(APIError) -> Value in
             guard let client = self?.client else { throw .unauthorized }
             return try await client.send(endpoint())
