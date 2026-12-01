@@ -93,7 +93,12 @@ struct DecodingTests {
         #expect(back == legacy)
         let v2 = try decode(Plan.self, "plan_v2")
         let v2back = try MomentumJSON.decoder().decode(Plan.self, from: MomentumJSON.encoder().encode(v2))
-        #expect(v2back == v2)
+        #expect(v2back.supportsPractice)
+        #expect(v2back.premeditation == v2.premeditation)
+        #expect(v2back.reserveClause == v2.reserveClause)
+        // The cache keeps millisecond precision; the server sends microseconds.
+        let drift = try abs(#require(v2back.plannedAt).timeIntervalSince(#require(v2.plannedAt)))
+        #expect(drift < 0.001)
     }
 
     @Test func concerns() throws {

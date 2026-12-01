@@ -153,7 +153,10 @@ public enum ServerAddress {
     public static func normalize(_ input: String) -> URL? {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !text.contains(" ") else { return nil }
-        if !text.lowercased().hasPrefix("http://") && !text.lowercased().hasPrefix("https://") {
+        let lower = text.lowercased()
+        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+            // Another scheme (ftp://, file://) is refused, not rewritten.
+            if text.contains("://") { return nil }
             text = "https://" + text
         }
         guard var components = URLComponents(string: text), let host = components.host, !host.isEmpty else { return nil }
