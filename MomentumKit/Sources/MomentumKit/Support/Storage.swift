@@ -49,8 +49,9 @@ public final class KeychainCredentialStore: CredentialStore {
         let data = try MomentumJSON.encoder().encode(credentials)
         clear()
         var status = add(data, group: accessGroup)
-        // Unsigned builds (simulator CI) have no access-group entitlement.
-        if status == errSecMissingEntitlement, accessGroup != nil { status = add(data, group: nil) }
+        // Unsigned builds (simulator CI) or a profile without the app group cannot use the
+        // shared access group: keep the session in the app's own Keychain instead.
+        if status != errSecSuccess, accessGroup != nil { status = add(data, group: nil) }
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 

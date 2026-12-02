@@ -150,9 +150,13 @@ final class AppModel {
     private func adopt(_ creds: Credentials) {
         credentials = creds
         let store = self.store
+        // The Keychain is the source of truth, but if saving failed (e.g. a missing
+        // access-group entitlement) this sign-in's token still works for this launch
+        // instead of bouncing straight back to the sign-in screen.
+        let signedInToken = creds.token
         client = APIClient(
             baseURL: creds.serverURL,
-            token: { store.load()?.token },
+            token: { store.load()?.token ?? signedInToken },
             onUnauthorized: { [weak self] in await self?.handleUnauthorized() }
         )
         focus.attach(self)
