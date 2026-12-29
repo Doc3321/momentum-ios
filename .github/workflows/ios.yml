@@ -1,0 +1,408 @@
+name: iOS
+
+# Momentum build-only mirror. Source of truth is a private repository; this public copy exists only so
+# GitHub's free macOS runners can build it.
+#   build-test  every push: MomentumKit tests (Swift Testing) + an unsigned simulator build of the app.
+#   testflight  only from a manual run with testflight=true (and TESTFLIGHT_ENABLED 'true'): signed Release archive ->
+#               App Store Connect -> TestFlight. Never submits for review or releases.
+# Signing: cloud-managed automatic signing with the team's App Store Connect API key. The key lives only in
+# repository secrets and in a 0600 temp file; it is never echoed and no artifact contains it.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Sign and upload to TestFlight (after looking at the screenshots of the same commit)"
+        type: boolean
+        default: false
+      platforms:
+        description: "Which app to upload"
+        type: choice
+        options: [iphone, mac, both]
+        default: iphone
+      skip_ui_tests:
+        description: "Skip the screen tests (unit tests, builds and the archive check still run)"
+        type: boolean
+        default: false
+      marketing_version:
+        description: "Override the version (CFBundleShortVersionString), e.g. 1.0.1. Empty = project.yml"
+        type: string
+        default: ""
+
+# No pull_request trigger: secrets never reach forks.
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}-${{ github.event_name }}-${{ inputs.testflight }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+# App Store Connect requires the iOS 27 SDK for uploads from April 2027 (ITMS-90725). The macos-26 image has
+# only Xcode 26 (iOS 26.x SDK); Xcode 27 ships on the separate `xcode-27` runner label.
+env:
+  XCODE_VERSION: "27.1"
+  MIN_IOS_SDK: "27"
+
+jobs:
+  build-test:
+    name: Test MomentumKit, build the app (simulator)
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode (pinned) + SDK preflight
+        run: |
+          bash scripts/xcode-preflight.sh
+          swift --version
+
+      - name: MomentumKit tests
+        run: swift test --package-path MomentumKit 2>&1 | tee kit-tests.log; exit "${PIPESTATUS[0]}"
+
+      - name: Generate the Xcode project
+        if: hashFiles('project.yml') != ''
+        run: |
+          brew install xcodegen >/dev/null
+          xcodegen generate
+
+      - name: Pick a simulator
+        id: sim
+        if: hashFiles('project.yml') != ''
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          c = [x for k, v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
+          c.sort(key=lambda x: ("Pro" not in x["name"], x["name"]))
+          print(c[0]["udid"] if c else "")')
+          [ -n "$UDID" ] || { echo "::error::No iPhone simulator available"; exit 1; }
+          echo "udid=$UDID" >>"$GITHUB_OUTPUT"
+          xcrun simctl list devices | grep "$UDID"
+
+      - name: Build the app, widgets and intents (unsigned)
+        if: hashFiles('project.yml') != ''
+        run: |
+          set -o pipefail
+          xcodebuild build -project Momentum.xcodeproj -scheme Momentum -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= 2>&1 | tee xcodebuild.log | grep -E "error:|warning: .*Sendable|\*\* BUILD" || true
+          grep -q "\*\* BUILD SUCCEEDED \*\*" xcodebuild.log
+
+      - name: Release archive (unsigned, never uploaded) + SDK check
+        if: hashFiles('project.yml') != ''
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Momentum.xcodeproj -scheme Momentum -configuration Release \
+            -destination "generic/platform=iOS" -archivePath "$RUNNER_TEMP/Check.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= 2>&1 | tee archive.log | grep -E "error:|\*\* ARCHIVE" || true
+          grep -q "\*\* ARCHIVE SUCCEEDED \*\*" archive.log
+          bash scripts/check-archive-sdk.sh "$RUNNER_TEMP/Check.xcarchive"
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          grep -E "error:" xcodebuild.log archive.log kit-tests.log 2>/dev/null | sort -u | head -150 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: |
+            xcodebuild.log
+            archive.log
+            kit-tests.log
+          retention-days: 7
+
+  # Side by side: a stuck screen costs one part, and its log is always kept.
+  ui:
+    name: UI tests (${{ matrix.part }})
+    if: ${{ !inputs.skip_ui_tests }}
+    # Xcode 26 machines are plentiful; Xcode 27 ones are few and slow. What is uploaded is built with 27 (build-test, testflight).
+    runs-on: macos-26
+    env:
+      XCODE_VERSION: "26.6"
+      MIN_IOS_SDK: "26"
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: today
+            tests: test1_Today test2_DoneAndUndo test3_AnswerAQuestion
+          - part: work
+            tests: test4_NewTask test5b_HandOver test7_ClearOverdue test8_OpenATaskAndAProject
+          - part: around
+            tests: test5_PartnerSeesOnlySharedWork test6_LookAroundWithoutAnAccount test9_SearchAndSettings
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode (pinned) + SDK preflight
+        run: |
+          bash scripts/xcode-preflight.sh
+          swift --version
+
+      - name: Every UI test is in a part
+        run: |
+          for t in $(grep -oE "func test[A-Za-z0-9_]+" MomentumUITests/ScreenTests.swift | cut -d" " -f2); do
+            grep -qw "$t" .github/workflows/ios.yml || { echo "::error::$t is in no part"; exit 1; }
+          done
+
+      - name: Generate the Xcode project
+        if: hashFiles('project.yml') != ''
+        run: |
+          brew install xcodegen >/dev/null
+          xcodegen generate
+
+      - name: Pick a simulator
+        id: sim
+        if: hashFiles('project.yml') != ''
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          c = [x for k, v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
+          c.sort(key=lambda x: ("Pro" not in x["name"], x["name"]))
+          print(c[0]["udid"] if c else "")')
+          [ -n "$UDID" ] || { echo "::error::No iPhone simulator available"; exit 1; }
+          echo "udid=$UDID" >>"$GITHUB_OUTPUT"
+          xcrun simctl list devices | grep "$UDID"
+
+      - name: UI tests on sample data
+        timeout-minutes: 35
+        run: |
+          UDID="${{ steps.sim.outputs.udid }}"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          # A new simulator shows a lesson about sliding on the keyboard, over the keyboard.
+          xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true || true
+          only=""; for t in ${{ matrix.tests }}; do only="$only -only-testing:MomentumUITests/ScreenTests/$t"; done
+          xcodebuild test -project Momentum.xcodeproj -scheme Momentum -destination "id=$UDID" $only \
+            -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 240 \
+            -resultBundlePath build/Tests.xcresult CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= 2>&1 | tee uitests.log | grep --line-buffered -E "error:|Test Case|\*\* TEST" || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" uitests.log
+
+      - name: Export screenshots
+        if: always()
+        timeout-minutes: 3
+        run: |
+          mkdir -p shots
+          xcrun xcresulttool export attachments --path build/Tests.xcresult --output-path shots >/dev/null 2>&1 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.part }}
+          path: |
+            shots
+            uitests.log
+          retention-days: 7
+
+  mac:
+    name: Build the Mac app + screenshots
+    # Xcode 26 machines are plentiful; Xcode 27 ones are few and slow. What is uploaded is built with 27 (build-test, testflight).
+    runs-on: macos-26
+    env:
+      XCODE_VERSION: "26.6"
+      MIN_IOS_SDK: "26"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode (pinned) + SDK preflight
+        run: bash scripts/xcode-preflight.sh
+      - name: Generate the Xcode project
+        run: brew install xcodegen >/dev/null && xcodegen generate
+      - name: Build (signed to run locally)
+        run: |
+          xcodebuild build -project Momentum.xcodeproj -scheme Momentum -configuration Debug \
+            -destination "platform=macOS,variant=Mac Catalyst" -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= >mac.log 2>&1 || { grep -E "error:" mac.log | sort -u | head -60; tail -5 mac.log; exit 1; }
+      - name: Open it on sample data and take pictures
+        run: |
+          app="$(find build/dd/Build/Products -maxdepth 2 -name Momentum.app | head -1)"; codesign --force --deep -s - "$app"; mkdir -p shots
+          for t in today person projects partner; do
+            args=(-demo); [ $t = partner ] && args+=(-shared)
+            MOMENTUM_TAB=$t "$app/Contents/MacOS/Momentum" "${args[@]}" >"run-$t.log" 2>&1 & pid=$!
+            sleep 10
+            kill -0 $pid || { echo "::error::The Mac app closed by itself ($t)"; tail -20 "run-$t.log"; exit 1; }
+            osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" || true
+            sleep 1; screencapture -x "shots/mac-$t.png" || true
+            kill $pid; wait $pid 2>/dev/null || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshots
+          path: |
+            shots
+            mac.log
+            run-*.log
+          retention-days: 7
+
+  testflight:
+    name: Archive, upload, wait for processing (${{ matrix.platform }})
+    needs: [build-test, ui, mac]
+    if: ${{ !cancelled() && vars.TESTFLIGHT_ENABLED == 'true' && inputs.testflight && needs.build-test.result == 'success' && needs.mac.result == 'success' && (needs.ui.result == 'success' || needs.ui.result == 'skipped') }}
+    runs-on: xcode-27
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms == 'both' && '["iphone","mac"]' || inputs.platforms == 'mac' && '["mac"]' || '["iphone"]') }}
+    concurrency:
+      group: ios-testflight-${{ matrix.platform }}
+      cancel-in-progress: false
+    env:
+      BUNDLE_ID: com.doc3321.momentum
+      ASC_PLATFORM: ${{ matrix.platform == 'mac' && 'MAC_OS' || 'IOS' }}
+      DESTINATION: ${{ matrix.platform == 'mac' && 'generic/platform=macOS,variant=Mac Catalyst' || 'generic/platform=iOS' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the signing secrets
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          missing=0
+          for name in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+            if [ -z "${!name}" ]; then echo "::error::$name secret is missing"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Xcode (pinned) + SDK preflight
+        run: bash scripts/xcode-preflight.sh
+
+      - name: Tools and the API key file
+        env:
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          brew install xcodegen >/dev/null
+          python3 -m pip install --quiet --break-system-packages "pyjwt[crypto]==2.10.1"
+          umask 077
+          printf '%s' "$KEY_P8" >"$RUNNER_TEMP/AuthKey_${KEY_ID}.p8"
+
+      - name: Next build number (from App Store Connect)
+        id: number
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          VERSION_INPUT: ${{ inputs.marketing_version }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          build="$(python3 scripts/asc.py next-build --bundle-id "$BUNDLE_ID" --floor "$GITHUB_RUN_NUMBER")"
+          version="${VERSION_INPUT:-$(awk -F'"' '/MARKETING_VERSION:/{print $2; exit}' project.yml)}"
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then echo "::error::Bad version '$version'"; exit 1; fi
+          echo "build=$build" >>"$GITHUB_OUTPUT"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "Version $version ($build)"
+
+      - name: Archive (cloud-managed signing)
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          BUILD: ${{ steps.number.outputs.build }}
+          VERSION: ${{ steps.number.outputs.version }}
+          MOMENTUM_HOST: ${{ secrets.MOMENTUM_HOST }}
+        run: |
+          set -o pipefail
+          xcodegen generate
+          if [ "$ASC_PLATFORM" = MAC_OS ]; then
+            # The Mac archive needs no development certificate (the account allows only a few): it is built unsigned,
+            # sealed locally so it keeps its entitlements, and signed for distribution by the upload step.
+            xcodebuild -project Momentum.xcodeproj -scheme Momentum -configuration Release \
+              -destination "$DESTINATION" -archivePath "$RUNNER_TEMP/Momentum.xcarchive" \
+              DEVELOPMENT_TEAM="$TEAM" CODE_SIGNING_ALLOWED=NO \
+              CURRENT_PROJECT_VERSION="$BUILD" MARKETING_VERSION="$VERSION" MOMENTUM_HOST="$MOMENTUM_HOST" archive
+            app="$RUNNER_TEMP/Momentum.xcarchive/Products/Applications/Momentum.app"
+            codesign --force --options runtime --entitlements Momentum/MomentumMac.entitlements -s - "$app"
+            codesign -d --entitlements - "$app" 2>&1 | grep -q app-sandbox || { echo "::error::The Mac app lost its entitlements"; exit 1; }
+            exit 0
+          fi
+          xcodebuild -project Momentum.xcodeproj -scheme Momentum -configuration Release \
+            -destination "$DESTINATION" -archivePath "$RUNNER_TEMP/Momentum.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM" CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION="$BUILD" MARKETING_VERSION="$VERSION" MOMENTUM_HOST="$MOMENTUM_HOST" archive
+          # Also without a development certificate. The upload step copies the entitlements from the archive's signature,
+          # so the app and its widgets are sealed locally with theirs first.
+          app="$RUNNER_TEMP/Momentum.xcarchive/Products/Applications/Momentum.app"
+          seal() { # bundle, entitlements file
+            plutil -lint "$2"
+            if grep -q '\$(' "$2"; then echo "::error::Unexpanded variable in $2"; exit 1; fi
+            codesign --force --generate-entitlement-der --entitlements "$2" -s - "$1"
+            codesign -d --entitlements - "$1" 2>&1 | grep application-groups >/dev/null || { echo "::error::$1 lost its entitlements"; exit 1; }
+          }
+          if [ -d "$app/Frameworks" ]; then for f in "$app"/Frameworks/*; do codesign --force -s - "$f"; done; fi
+          for x in "$app"/PlugIns/*.appex; do
+            [ "$(basename "$x")" = MomentumWidgets.appex ] || { echo "::error::No entitlements known for $x"; exit 1; }
+            seal "$x" MomentumWidgets/MomentumWidgets.entitlements
+          done
+          seal "$app" Momentum/Momentum.entitlements
+
+      - name: Check the archived app's SDK
+        run: bash scripts/check-archive-sdk.sh "$RUNNER_TEMP/Momentum.xcarchive"
+
+      - name: Upload (cloud-managed signing)
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          key="$RUNNER_TEMP/AuthKey_${KEY_ID}.p8"
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key"
+                -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER")
+          cat >"$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${TEAM}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+            <key>testFlightInternalTestingOnly</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Momentum.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" "${auth[@]}"
+          rm -f "$key"
+
+      - name: Wait until App Store Connect has processed the build
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          BUILD: ${{ steps.number.outputs.build }}
+          VERSION: ${{ steps.number.outputs.version }}
+        run: |
+          umask 077
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s' "$KEY_P8" >"$ASC_KEY_PATH"
+          set +e
+          python3 scripts/asc.py wait --bundle-id "$BUNDLE_ID" --build "$BUILD" --platform "$ASC_PLATFORM" --timeout 2700
+          rc=$?
+          set -e
+          rm -f "$ASC_KEY_PATH"
+          {
+            echo "### Momentum $VERSION ($BUILD), $ASC_PLATFORM"
+            case $rc in
+              0) echo "Processed and on TestFlight (internal testers). Not submitted for review." ;;
+              2) echo "Uploaded; App Store Connect was still processing after 45 minutes. Check TestFlight." ;;
+              *) echo "App Store Connect rejected the build in processing: see the email from Apple." ;;
+            esac
+          } >>"$GITHUB_STEP_SUMMARY"
+          if [ $rc = 2 ]; then echo "::warning::Still processing after 45 minutes"; exit 0; fi
+          exit $rc
+
+      - name: Remove the key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8

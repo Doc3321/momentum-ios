@@ -1,0 +1,58 @@
+# TestFlight without a browser: reads the beta state, or gives one build to an external group and submits it for Apple's
+# beta review. Uses the App Store Connect API key, so no sign-in ever runs out. The log is public: it names no person.
+name: TestFlight beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [status, internal, submit]
+        default: status
+      bundle_id:
+        default: com.doc3321.momentum
+      build:
+        description: Build number (submit)
+        default: ""
+      platform:
+        type: choice
+        options: [MAC_OS, IOS]
+        default: MAC_OS
+      group:
+        default: Partners
+      replaces:
+        description: Build taken out of the group first (optional)
+        default: ""
+      notes:
+        description: What to test (submit)
+        default: ""
+
+permissions:
+  contents: read
+concurrency:
+  group: beta
+  cancel-in-progress: false
+
+jobs:
+  beta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      BUNDLE: ${{ inputs.bundle_id }}
+      BUILD: ${{ inputs.build }}
+      PLATFORM: ${{ inputs.platform }}
+      GROUP: ${{ inputs.group }}
+      REPLACES: ${{ inputs.replaces }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet --break-system-packages "pyjwt[crypto]==2.10.1"
+      - if: inputs.action == 'status'
+        run: python3 scripts/asc.py beta-status --bundle-id "$BUNDLE"
+      - if: inputs.action == 'internal'
+        run: python3 scripts/asc.py beta-internal --bundle-id "$BUNDLE"
+      - if: inputs.action == 'submit'
+        run: python3 scripts/asc.py beta-review --bundle-id "$BUNDLE" --build "$BUILD" --platform "$PLATFORM" --group "$GROUP" --notes "$NOTES" ${REPLACES:+--replaces "$REPLACES"}

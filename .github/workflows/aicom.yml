@@ -1,0 +1,82 @@
+# Uploads the Aicom app to TestFlight with the App Store Connect key kept here (same Apple team; the owner approved it on
+# 2026-12-29). Builds exactly one commit of Doc3321/aicom-ios, whose own workflow has run its tests first.
+name: Aicom to TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The tested commit of Doc3321/aicom-ios (full SHA)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  XCODE_VERSION: "27.1"
+  MIN_IOS_SDK: "27"
+
+defaults:
+  run:
+    working-directory: mobile/ios
+
+jobs:
+  testflight:
+    name: Sign + upload to TestFlight
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      AICOM_HOST: ${{ secrets.AICOM_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Doc3321/aicom-ios
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Xcode (pinned) + SDK preflight
+        run: bash scripts/xcode-preflight.sh
+      - name: App Store Connect key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$ASC_KEY_P8" ] || { echo "Missing secrets ASC_KEY_ID / ASC_ISSUER_ID / APPLE_TEAM_ID / ASC_KEY_P8"; exit 1; }
+          [ -n "$AICOM_HOST" ] || echo "::warning::AICOM_HOST is not set: the app will ask for the server address at sign-in."
+          mkdir -p ~/private_keys && printf '%s' "$ASC_KEY_P8" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+      - name: Snapshot development certificates
+        run: python3 scripts/asc-certs.py snapshot build-certs.json || true
+      - name: Generate project
+        run: brew install xcodegen >/dev/null && xcodegen generate
+      - name: Archive (signed at export)
+        run: |
+          set -o pipefail
+          # Without a development certificate (the account allows only a few): the export signs with Apple's cloud certificate.
+          xcodebuild archive -project Aicom.xcodeproj -scheme Aicom -configuration Release -destination "generic/platform=iOS" \
+            -archivePath build/Aicom.xcarchive CODE_SIGNING_ALLOWED=NO \
+            AICOM_TEAM_ID="$APPLE_TEAM_ID" AICOM_HOST="$AICOM_HOST" CURRENT_PROJECT_VERSION="${{ github.run_number }}" | xcbeautify
+      - name: Check the archived app's SDK
+        run: bash scripts/check-archive-sdk.sh build/Aicom.xcarchive
+      - name: Upload to TestFlight
+        run: |
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          set -o pipefail
+          xcodebuild -exportArchive -archivePath build/Aicom.xcarchive -exportOptionsPlist build/ExportOptions.plist -exportPath build/export \
+            -allowProvisioningUpdates -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | xcbeautify
+      - name: Revoke this run's development certificate
+        if: always()
+        run: python3 scripts/asc-certs.py cleanup build-certs.json || true
+      - name: Clean up key
+        if: always()
+        run: rm -rf ~/private_keys
